@@ -75,7 +75,7 @@ static void sanitizePrefix(char* p) {
   // SSIDs are byte strings — UTF-8 (e.g. Chinese) is legal and phones render it.
   // Keep printable bytes, cap at 24, cut on a UTF-8 character boundary, trim spaces.
   size_t n = 0;
-  for (char* c = p; *c && n < 24; c++) {
+  for (char* c = p; *c && n < 27; c++) {
     const uint8_t b = (uint8_t)*c;
     if (b >= 0x20 && b != 0x7F) p[n++] = *c;
   }
