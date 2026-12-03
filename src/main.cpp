@@ -35,7 +35,7 @@ static char fleet[MAX_FLEET][33];
 static uint8_t fleetCount = 0;                 // generated batch
 static uint8_t wantCount = 32;                 // requested count
 static uint8_t fleetMode = 1;                  // 0=prefix+num 1=random 2=prefix+rand-tail
-static char fleetPrefix[16] = "wifi-lab";
+static char fleetPrefix[25] = "wifi-lab";   // bytes; UTF-8 (中文) passes through
 static bool power = true;                      // beacon tx gate
 static bool schedEn = false;
 static int16_t onMin = 8 * 60, offMin = 23 * 60;
@@ -72,10 +72,20 @@ static void randomWord(char* out, size_t cap) {
 }
 
 static void sanitizePrefix(char* p) {
+  // SSIDs are byte strings — UTF-8 (e.g. Chinese) is legal and phones render it.
+  // Keep printable bytes, cap at 24, cut on a UTF-8 character boundary, trim spaces.
   size_t n = 0;
-  for (char* c = p; *c && n < 12; c++)
-    if (isalnum((uint8_t)*c) || *c == '-' || *c == '_') p[n++] = *c;
+  for (char* c = p; *c && n < 24; c++) {
+    const uint8_t b = (uint8_t)*c;
+    if (b >= 0x20 && b != 0x7F) p[n++] = *c;
+  }
   p[n] = 0;
+  if (n > 0 && ((uint8_t)p[n-1] & 0xC0) == 0x80) {   // cut mid-UTF8-char → drop it
+    while (n > 0 && ((uint8_t)p[n-1] & 0xC0) == 0x80) n--;
+    if (n > 0) n--;
+    p[n] = 0;
+  }
+  while (n > 0 && p[n-1] == ' ') p[--n] = 0;
 }
 
 static void genFleet() {

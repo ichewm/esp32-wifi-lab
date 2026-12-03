@@ -41,11 +41,11 @@ small{color:#8b949e}
 <option value=1>Random names (word-like)</option>
 <option value=0>Prefix + number</option>
 <option value=2>Prefix + random tail</option></select>
-<input id=prefix placeholder="prefix" size=12 maxlength=12>
+<input id=prefix placeholder="前缀 / prefix" size=12 maxlength=8>
 <small>&#215;</small><input id=count type=number min=1 max=200 value=32 size=4><small>networks</small></div>
 <div class=row><button class=primary onclick=apply()>&#9889; Apply</button>
 <button onclick=regen()>&#128256; New random batch</button></div>
-<small>prefix mode: e.g. <i id=pfxeg>wifi-lab-001</i></small></div>
+<small>prefix mode: e.g. <i id=pfxeg>我的WiFi-001</i></small></div>
 
 <div class=card><h3>SCHEDULE</h3>
 <div class=row><input type=checkbox id=sen> enable
