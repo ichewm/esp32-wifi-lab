@@ -59,6 +59,16 @@ small{color:#8b949e}
 </div>
 <script>
 const $=id=>document.getElementById(id);
+let dirty=false;  // user touched a form — stop auto-refill until they submit
+['mode','prefix','count','sen','son','soff','sjit'].forEach(id=>{
+  const el=$(id); el.addEventListener('input',()=>dirty=true); el.addEventListener('change',()=>dirty=true);});
+function safeSet(id,v){const el=$(id); if(document.activeElement!==el&&el.value!==v) el.value=v;}
+function fillForms(s){
+ safeSet('mode',s.mode);safeSet('prefix',s.prefix);safeSet('count',s.want);
+ if(document.activeElement!==$('sen'))$('sen').checked=s.sched;
+ safeSet('sjit',s.jit);
+ if(s.schedOn&&s.schedOn.includes(':')&&!dirty){$('son').value=s.schedOn;$('soff').value=s.schedOff;}
+}
 function fmt(n){return n.toLocaleString()}
 async function load(){
  let s=await(await fetch('/api/state')).json();
@@ -71,9 +81,7 @@ async function load(){
   ['Console',s.ap],['Uptime',s.uptime]
  ].map(x=>`<div class=st><b>${x[1]}</b>${x[0]}</div>`).join('');
  $('schedhint').textContent=s.sched?`schedule: on ${s.schedOn} / off ${s.schedOff}${s.jit?' ±'+s.jit+'m':''}${s.synced?'':' (set time!)'}`:'';
- $('mode').value=s.mode;$('prefix').value=s.prefix;$('count').value=s.want;
- $('sen').checked=s.sched;$('sjit').value=s.jit;
- if(s.schedOn&&s.schedOn.includes(':')){$('son').value=s.schedOn;$('soff').value=s.schedOff;}
+ if(!dirty) fillForms(s);
  $('fcount').textContent='('+s.ssids.length+')';
  $('fleet').innerHTML=s.ssids.map((x,i)=>`<i>${String(i+1).padStart(3,'0')}</i> ${x}`).join('<br>')||'<i>none generated</i>';
  uiMode();
@@ -83,13 +91,13 @@ function uiMode(){const m=$('mode').value;$('prefix').style.display=m==='1'?'non
 async function post(p){await fetch(p,{method:'POST'});load()}
 async function apply(){
  await fetch(`/api/fleet?mode=${$('mode').value}&prefix=${encodeURIComponent($('prefix').value)}&count=${$('count').value}`,{method:'POST'});
- load()}
+ dirty=false; load()}
 async function regen(){await fetch('/api/regen',{method:'POST'});load()}
 async function setPower(v){await fetch('/api/power?on='+(v?1:0),{method:'POST'});load()}
 async function saveSched(){
  const t=m=>{const[h,mi]=($(m).value||'00:00').split(':');return h*60+ +mi};
  await fetch(`/api/sched?en=${$('sen').checked?1:0}&on=${t('son')}&off=${t('soff')}&jit=${$('sjit').value}`,{method:'POST'});
- load()}
+ dirty=false; load()}
 setInterval(load,3000);
 fetch('/api/settime?e='+Math.floor(Date.now()/1000),{method:'POST'}).then(load);
 load();

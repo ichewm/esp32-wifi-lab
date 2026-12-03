@@ -158,8 +158,8 @@ static void jsonState() {
 }
 
 static void setupWeb() {
-  web.on("/", []() { web.send_P(200, "text/html", PAGE); });
-  web.on("/api/state", jsonState);
+  web.on("/", []() { web.sendHeader("Cache-Control", "no-store"); web.send_P(200, "text/html", PAGE); });
+  web.on("/api/state", []() { web.sendHeader("Cache-Control", "no-store"); jsonState(); });
   web.on("/api/fleet", []() {
     fleetMode = (uint8_t)constrain(web.arg("mode").toInt(), 0, 2);
     strlcpy(fleetPrefix, web.arg("prefix").c_str(), sizeof(fleetPrefix));
