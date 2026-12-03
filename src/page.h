@@ -40,12 +40,13 @@ small{color:#8b949e}
 <div class=row><select id=mode onchange="uiMode()">
 <option value=1>Random names (word-like)</option>
 <option value=0>Prefix + number</option>
-<option value=2>Prefix + random tail</option></select>
-<input id=prefix placeholder="前缀 / prefix" size=12 maxlength=9>
+<option value=2>Prefix + random tail</option>
+<option value=3>随机中文名 (最像真实邻居)</option></select>
+<input id=prefix placeholder="前缀 / prefix" size=14 maxlength=28>
 <small>&#215;</small><input id=count type=number min=1 max=200 value=32 size=4><small>networks</small></div>
 <div class=row><button class=primary onclick=apply()>&#9889; Apply</button>
 <button onclick=regen()>&#128256; New random batch</button></div>
-<small>prefix mode: e.g. <i id=pfxeg>我的WiFi-001</i></small></div>
+<small>SSID &le; 96 bytes（32 汉字）— 原始帧广播，超出常规 32 字节上限; prefix e.g. <i id=pfxeg>我的WiFi-001</i></small></div>
 
 <div class=card><h3>SCHEDULE</h3>
 <div class=row><input type=checkbox id=sen> enable
@@ -86,8 +87,8 @@ async function load(){
  $('fleet').innerHTML=s.ssids.map((x,i)=>`<i>${String(i+1).padStart(3,'0')}</i> ${x}`).join('<br>')||'<i>none generated</i>';
  uiMode();
 }
-function uiMode(){const m=$('mode').value;$('prefix').style.display=m==='1'?'none':'';
- $('pfxeg').textContent=m==='0'?'wifi-lab-001':m==='2'?'wifi-lab-7f3k':'bavoki, tuzemi-42...'}
+function uiMode(){const m=$('mode').value;$('prefix').style.display=(m==='1'||m==='3')?'none':'';
+ $('pfxeg').textContent=m==='0'?'我的WiFi-001':m==='2'?'我的WiFi-7f3k':m==='1'?'bavoki, tuzemi-42...':'明月江雪WiFi、金海宽带、小猫的网...'}
 async function post(p){await fetch(p,{method:'POST'});load()}
 async function apply(){
  await fetch(`/api/fleet?mode=${$('mode').value}&prefix=${encodeURIComponent($('prefix').value)}&count=${$('count').value}`,{method:'POST'});

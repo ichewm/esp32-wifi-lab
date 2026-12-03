@@ -17,8 +17,10 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <WebServer.h>
+#include <ArduinoOTA.h>
 #include <Preferences.h>
 #include <time.h>
+#include <LittleFS.h>
 #include "esp_wifi.h"
 #include "page.h"
 
@@ -26,12 +28,14 @@ static const char* AP_SSID  = "wifi-lab-console";
 static const char* AP_PASS  = "wifilab1234";     // documented; console-only network
 static const uint8_t CHANNEL = 6;
 static const int    MAX_FLEET = 200;
+static const int    MAX_SSID  = 96;    // raw beacons allow up to 255 bytes;
+                                                // 96 = 32 汉字 — far beyond the 32-byte config-API limit
 static const char* FW_VER   = "v1.0.0";
 
 // ---- state ----
 Preferences prefs;
 WebServer web(80);
-static char fleet[MAX_FLEET][33];
+static char fleet[MAX_FLEET][MAX_SSID + 1];
 static uint8_t fleetCount = 0;                 // generated batch
 static uint8_t wantCount = 32;                 // requested count
 static uint8_t fleetMode = 1;                  // 0=prefix+num 1=random 2=prefix+rand-tail
@@ -48,6 +52,27 @@ static uint32_t curDay = 0; static int16_t onJit = 0, offJit = 0;
 static time_t nowT() { return clockEpoch ? clockEpoch + (millis() - clockSyncMs) / 1000 : 0; }
 static bool synced() { return clockEpoch != 0; }
 static int16_t rollJit() { return jitMin ? (int16_t)(esp_random() % (2 * jitMin + 1)) - jitMin : 0; }
+
+
+// fleet persisted in LittleFS (19KB blob doesn't fit the NVS partition)
+static void saveFleetFile() {
+  File f = LittleFS.open("/fleet.txt", "w");
+  if (!f) return;
+  for (int i = 0; i < fleetCount; i++) f.println(fleet[i]);
+  f.close();
+}
+static bool loadFleetFile() {
+  File f = LittleFS.open("/fleet.txt", "r");
+  if (!f) return false;
+  int n = 0;
+  while (f.available() && n < MAX_FLEET) {
+    String l = f.readStringUntil('\n'); l.trim();
+    if (l.length() && l.length() <= MAX_SSID) strlcpy(fleet[n++], l.c_str(), MAX_SSID + 1);
+  }
+  f.close();
+  fleetCount = n;
+  return n > 0;
+}
 
 // ---------- fleet generation ----------
 static const char* CONS = "bcdfghjklmnpqrstvwxz";
@@ -71,11 +96,33 @@ static void randomWord(char* out, size_t cap) {
   out[n] = 0;
 }
 
+
+// random Chinese-looking names: 2-6 汉字 + household-style suffix
+static const char* CJK[] = {"小","明","华","强","伟","国","家","星","光","天","地","金","银",
+  "山","海","江","河","云","风","花","春","夏","秋","东","南","西","北","快","乐","福",
+  "网","络","联","通","移","动","电","信","宽","带","线","号","加","速","宇","航","青",
+  "蓝","紫","猫","狗","茶","书","梦","想","飞","跃"};
+static const char* CSUF[] = {"", "WiFi", "网络", "5G", "宽带", "专线", "之家", "的网"};
+#define NCJK (sizeof(CJK)/sizeof(CJK[0]))
+#define NCSUF (sizeof(CSUF)/sizeof(CSUF[0]))
+static void randomCjk(char* out, size_t cap) {
+  size_t n = 0;
+  int words = 2 + (int)(esp_random() % 5);              // 2..6 汉字, 混长短更像真
+  for (int w = 0; w < words && n + 4 < cap; w++) {
+    const char* c = CJK[esp_random() % NCJK];
+    size_t l = strlen(c);
+    memcpy(out + n, c, l); n += l;
+  }
+  const char* suf = CSUF[esp_random() % NCSUF];
+  if (*suf && n + strlen(suf) + 1 < cap) { out[n++] = ' '; memcpy(out + n, suf, strlen(suf)); n += strlen(suf); }
+  out[n] = 0;
+}
+
 static void sanitizePrefix(char* p) {
   // SSIDs are byte strings — UTF-8 (e.g. Chinese) is legal and phones render it.
   // Keep printable bytes, cap at 24, cut on a UTF-8 character boundary, trim spaces.
   size_t n = 0;
-  for (char* c = p; *c && n < 27; c++) {
+  for (char* c = p; *c && n < 88; c++) {
     const uint8_t b = (uint8_t)*c;
     if (b >= 0x20 && b != 0x7F) p[n++] = *c;
   }
@@ -100,10 +147,10 @@ static void genFleet() {
       for (int k = 0; k < 4; k++) tail[k] = ALNUM[esp_random() % 36];
       tail[4] = 0;
       snprintf(fleet[i], 33, "%s%s%s", fleetPrefix, sep, tail);
-    } else randomWord(fleet[i], 33);
+    } else if (fleetMode == 3) randomCjk(fleet[i], MAX_SSID + 1);
+    else randomWord(fleet[i], 33);
   }
-  prefs.putBytes("fleet", fleet, fleetCount * 33);
-  prefs.putUChar("fcount", fleetCount);
+  saveFleetFile();
 }
 
 // ---------- raw beacon injection (v0 core) ----------
@@ -113,7 +160,7 @@ static void sendBeacon(const char* ssid, uint8_t idx) {
   bssid[5] ^= idx;
   static const uint8_t BC[6] = {0xff,0xff,0xff,0xff,0xff,0xff};
   static const uint8_t RATES[] = {0x01, 0x08, 0x82,0x84,0x8b,0x96, 0x0c,0x12,0x18,0x24};
-  uint8_t f[128]; int i = 0;
+  uint8_t f[160]; int i = 0;   // header+tags + up to 96B SSID
   f[i++] = 0x80; f[i++] = 0x00; f[i++] = 0x00; f[i++] = 0x00;      // beacon frame
   memcpy(f + i, BC, 6);    i += 6;
   memcpy(f + i, bssid, 6); i += 6;
@@ -171,7 +218,7 @@ static void setupWeb() {
   web.on("/", []() { web.sendHeader("Cache-Control", "no-store"); web.send_P(200, "text/html", PAGE); });
   web.on("/api/state", []() { web.sendHeader("Cache-Control", "no-store"); jsonState(); });
   web.on("/api/fleet", []() {
-    fleetMode = (uint8_t)constrain(web.arg("mode").toInt(), 0, 2);
+    fleetMode = (uint8_t)constrain(web.arg("mode").toInt(), 0, 3);
     strlcpy(fleetPrefix, web.arg("prefix").c_str(), sizeof(fleetPrefix));
     sanitizePrefix(fleetPrefix);
     if (!fleetPrefix[0]) strlcpy(fleetPrefix, "wifi-lab", sizeof(fleetPrefix));
@@ -215,9 +262,9 @@ static void loadCfg() {
   schedEn = prefs.getBool("sen", false);
   onMin = prefs.getUShort("onmin", 480); offMin = prefs.getUShort("offmin", 1380);
   jitMin = prefs.getUChar("jit", 0);
-  fleetCount = prefs.getUChar("fcount", 0);
-  size_t got = prefs.getBytes("fleet", fleet, MAX_FLEET * 33);
-  if (got != (size_t)fleetCount * 33 || fleetCount == 0 || fleetCount > MAX_FLEET) genFleet();
+  LittleFS.begin(true);
+  if (!loadFleetFile() || fleetCount > wantCount) genFleet();
+  if (fleetCount > wantCount) fleetCount = wantCount;
 }
 
 void setup() {
@@ -234,14 +281,26 @@ void setup() {
   esp_wifi_get_mac(WIFI_IF_STA, BASE_MAC);
 
   setupWeb();
+  // WiFi firmware updates (the serial port on this board is flaky — see
+  // docs/DESIGN.md; USB stays for the one-time flash, OTA for everything after)
+  ArduinoOTA.setHostname("wifi-lab");
+  ArduinoOTA.setPassword("wifilab");
+  ArduinoOTA.begin();
   Serial.printf("console: join \"%s\" (pass %s) -> http://%s\n",
                 AP_SSID, AP_PASS, WiFi.softAPIP().toString().c_str());
   Serial.printf("fleet: %d SSIDs, mode=%d, ch=%d\n", fleetCount, fleetMode, CHANNEL);
 }
 
 void loop() {
+  ArduinoOTA.handle();
   web.handleClient();
   scheduleTick();
+  // serial console: '0'-'3' fleet mode, 'r' regenerate (headless testing)
+  while (Serial.available()) {
+    char c = Serial.read();
+    if (c >= '0' && c <= '3') { fleetMode = c - '0'; prefs.putUChar("mode", fleetMode); genFleet(); Serial.printf("[serial] mode=%d regen\n", fleetMode); }
+    else if (c == 'r') { genFleet(); Serial.println("[serial] regen"); }
+  }
   if (power && fleetCount) {
     for (int i = 0; i < fleetCount; i++) {
       sendBeacon(fleet[i], i);
