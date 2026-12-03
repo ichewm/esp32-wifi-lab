@@ -177,13 +177,14 @@ static void sendBeacon(const char* ssid, uint8_t idx) {
 }
 
 // ---------- schedule ----------
+static void rollDaily(time_t t) {            // per-day jitter re-roll (shared: schedule + UI)
+  uint32_t day = (uint32_t)(t / 86400);
+  if (day != curDay) { curDay = day; onJit = rollJit(); offJit = rollJit(); }
+}
 static void scheduleTick() {
   if (!schedEn || !synced()) return;
   time_t t = nowT();
-  uint32_t day = (uint32_t)(t / 86400);
-  if (day != curDay) {                       // per-day jitter re-roll
-    curDay = day; onJit = rollJit(); offJit = rollJit();
-  }
+  rollDaily(t);
   struct tm tmv; localtime_r(&t, &tmv);
   const int m = tmv.tm_hour * 60 + tmv.tm_min;
   const int a = onMin + onJit, b = offMin + offJit;
@@ -197,6 +198,13 @@ static void jsonState() {
                        BASE_MAC[0],BASE_MAC[1],BASE_MAC[2],BASE_MAC[3],BASE_MAC[4],BASE_MAC[5]);
   time_t t = nowT(); struct tm tmv; localtime_r(&t, &tmv);
   char clk[8] = "--:--"; if (synced()) strftime(clk, sizeof(clk), "%H:%M", &tmv);
+  char effOnS[8] = "-", effOffS[8] = "-";   // today's window with jitter applied
+  if (schedEn && synced()) {
+    rollDaily(t);
+    int a = ((onMin + onJit) % 1440 + 1440) % 1440, b = ((offMin + offJit) % 1440 + 1440) % 1440;
+    snprintf(effOnS, sizeof(effOnS), "%02d:%02d", a / 60, a % 60);
+    snprintf(effOffS, sizeof(effOffS), "%02d:%02d", b / 60, b % 60);
+  }
   char onS[6], offS[6];
   snprintf(onS, sizeof(onS), "%02d:%02d", onMin / 60, onMin % 60);
   snprintf(offS, sizeof(offS), "%02d:%02d", offMin / 60, offMin % 60);
@@ -207,6 +215,7 @@ static void jsonState() {
     ",\"beacons\":" + beacons + ",\"ap\":\"" + AP_SSID + "\",\"mac\":\"" + m + "\"" +
     ",\"sched\":" + (schedEn ? "true" : "false") +
     ",\"schedOn\":\"" + onS + "\",\"schedOff\":\"" + offS + "\",\"jit\":" + jitMin +
+    ",\"effOn\":\"" + effOnS + "\",\"effOff\":\"" + effOffS + "\"," +
     ",\"synced\":" + (synced() ? "true" : "false") + ",\"clock\":\"" + clk + "\"" +
     ",\"uptime\":\"" + String(up / 60) + "m\",\"ssids\":[";
   for (int i = 0; i < fleetCount; i++) { j += (i ? "," : ""); j += "\"" + String(fleet[i]) + "\""; }
