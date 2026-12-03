@@ -176,6 +176,71 @@ static void sendBeacon(const char* ssid, uint8_t idx) {
   esp_wifi_80211_tx(WIFI_IF_STA, f, i, false);
 }
 
+// ---------- probe responder ----------
+// Phones discover networks by ACTIVE scanning: they broadcast probe requests
+// and list whoever answers. Beacon-only farms rely on lucky timing (each SSID
+// beacons ~6/s vs a real AP's 10/s AND answers probes instantly) — through a
+// wall the catch probability collapses. Here we parse probe requests in the
+// promiscuous RX callback and answer with probe RESPONSES for our fleet, so
+// fake networks behave like real ones in every scan list.
+static uint8_t probeFrom[6];          // latest requester MAC
+static volatile uint32_t probeAt = 0; // timestamp of latest probe
+static volatile bool probeValid = false;
+static uint32_t respOff = 0;          // rotating window into the fleet
+
+static void promiscCb(void* buf, wifi_promiscuous_pkt_type_t type) {
+  if (type != WIFI_PKT_MGMT) return;
+  const uint8_t* p = (const uint8_t*)((wifi_promiscuous_pkt_t*)buf)->payload;
+  const uint16_t fc = p[0] | (p[1] << 8);
+  if (((fc >> 4) & 0xF) != 4) return;                 // probe request only
+  const uint8_t* dst = p + 4;                         // addr1
+  const uint8_t* src = p + 10;                        // addr2 (requester)
+  static const uint8_t BC[6] = {0xff,0xff,0xff,0xff,0xff,0xff};
+  bool forUs = !memcmp(dst, BC, 6);
+  if (!forUs) {                                        // directed at one of our BSSIDs?
+    uint8_t b[6]; memcpy(b, BASE_MAC, 6);
+    for (int i = 0; i < fleetCount && !forUs; i++) { b[5] = BASE_MAC[5] ^ i; if (!memcmp(dst, b, 6)) forUs = true; }
+  }
+  if (forUs) { memcpy(probeFrom, src, 6); probeAt = millis(); probeValid = true; }
+}
+
+#define RESP_PER_PROBE 16          // frames per burst; repeated over the dwell window
+static void answerProbes() {
+  if (!probeValid) return;
+  // keep answering for 500ms after each probe (scanner channel-dwell window):
+  // drivers drop oversized single bursts, so repeat smaller batches instead
+  if (millis() - probeAt > 500) { probeValid = false; return; }
+  static uint32_t lastBurst = 0;
+  if (millis() - lastBurst < 120) return;
+  lastBurst = millis();
+  // probe responses at 6 Mbps (a real-AP convention; all clients support it)
+  // — 6x faster airtime than the 1M beacon rate, more frames per dwell window
+  esp_wifi_config_80211_tx_rate(WIFI_IF_STA, WIFI_PHY_RATE_6M);
+
+  static const uint8_t RATES[] = {0x01, 0x08, 0x82,0x84,0x8b,0x96, 0x0c,0x12,0x18,0x24};
+  for (int k = 0; k < RESP_PER_PROBE && fleetCount; k++) {
+    const int i = (respOff + k) % fleetCount;
+    uint8_t bssid[6]; memcpy(bssid, BASE_MAC, 6); bssid[5] ^= i;
+    uint8_t f[160]; int n = 0;
+    f[n++] = 0x50; f[n++] = 0x00;                    // FC: probe response
+    f[n++] = 0x00; f[n++] = 0x00;
+    memcpy(f + n, probeFrom, 6); n += 6;             // addr1: the requester
+    memcpy(f + n, bssid, 6);    n += 6;              // addr2/3: our BSSID
+    memcpy(f + n, bssid, 6);    n += 6;
+    f[n++] = 0x00; f[n++] = 0x00;
+    memset(f + n, 0, 8); n += 8;                     // timestamp
+    f[n++] = 0x64; f[n++] = 0x00;                    // interval 100 TU
+    f[n++] = 0x31; f[n++] = 0x00;                    // capability: ESS
+    const uint8_t sl = (uint8_t)strlen(fleet[i]);
+    f[n++] = 0x00; f[n++] = sl; memcpy(f + n, fleet[i], sl); n += sl;
+    memcpy(f + n, RATES, sizeof(RATES)); n += sizeof(RATES);
+    f[n++] = 0x03; f[n++] = 0x01; f[n++] = CHANNEL;
+    esp_wifi_80211_tx(WIFI_IF_STA, f, n, false);
+  }
+  respOff = (respOff + RESP_PER_PROBE) % (fleetCount ? fleetCount : 1);
+  esp_wifi_config_80211_tx_rate(WIFI_IF_STA, WIFI_PHY_RATE_1M_L);   // beacons back to basic rate
+}
+
 // ---------- schedule ----------
 static void rollDaily(time_t t) {            // per-day jitter re-roll (shared: schedule + UI)
   uint32_t day = (uint32_t)(t / 86400);
@@ -286,6 +351,7 @@ void setup() {
   esp_wifi_start();
   esp_wifi_set_promiscuous(true);
   ESP_ERROR_CHECK(esp_wifi_set_channel(CHANNEL, WIFI_SECOND_CHAN_NONE));
+  WiFi.setTxPower(WIFI_POWER_19_5dBm);         // explicit max (2.4G legal limit)
   esp_wifi_config_80211_tx_rate(WIFI_IF_STA, WIFI_PHY_RATE_1M_L);
   esp_wifi_get_mac(WIFI_IF_STA, BASE_MAC);
 
@@ -333,7 +399,7 @@ void loop() {
     for (int i = 0; i < fleetCount; i++) {
       sendBeacon(fleet[i], i);
       beacons++;
-      delay(4);
+      delay(2);               // real-AP beacon cadence (~10Hz/SSID)
     }
     static uint32_t lastRep = 0;
     if (millis() - lastRep > 10000) {
