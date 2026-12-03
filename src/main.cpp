@@ -215,7 +215,7 @@ static void jsonState() {
     ",\"beacons\":" + beacons + ",\"ap\":\"" + AP_SSID + "\",\"mac\":\"" + m + "\"" +
     ",\"sched\":" + (schedEn ? "true" : "false") +
     ",\"schedOn\":\"" + onS + "\",\"schedOff\":\"" + offS + "\",\"jit\":" + jitMin +
-    ",\"effOn\":\"" + effOnS + "\",\"effOff\":\"" + effOffS + "\"," +
+    ",\"effOn\":\"" + effOnS + "\",\"effOff\":\"" + effOffS + "\"" +
     ",\"synced\":" + (synced() ? "true" : "false") + ",\"clock\":\"" + clk + "\"" +
     ",\"uptime\":\"" + String(up / 60) + "m\",\"ssids\":[";
   for (int i = 0; i < fleetCount; i++) { j += (i ? "," : ""); j += "\"" + String(fleet[i]) + "\""; }
@@ -305,10 +305,29 @@ void loop() {
   web.handleClient();
   scheduleTick();
   // serial console: '0'-'3' fleet mode, 'r' regenerate (headless testing)
+  // T<epoch> set clock | S schedule self-test (window now-90s..now+90s, jit 0)
+  // s disable schedule
   while (Serial.available()) {
     char c = Serial.read();
     if (c >= '0' && c <= '3') { fleetMode = c - '0'; prefs.putUChar("mode", fleetMode); genFleet(); Serial.printf("[serial] mode=%d regen\n", fleetMode); }
     else if (c == 'r') { genFleet(); Serial.println("[serial] regen"); }
+    else if (c == 'T') {
+      String num; while (Serial.available()) { char d = Serial.read(); if (d >= '0' && d <= '9') num += d; }
+      if (num.length() > 9) { clockEpoch = num.toInt(); clockSyncMs = millis(); curDay = 0; Serial.printf("[serial] clock=%lu\n", (unsigned long)clockEpoch); }
+    }
+    else if (c == 'S') {
+      if (!synced()) { Serial.println("[serial] clock unsynced, T<epoch> first"); }
+      else {
+        time_t t = nowT(); struct tm tmv; localtime_r(&t, &tmv);
+        int m = tmv.tm_hour * 60 + tmv.tm_min;
+        onMin = (int16_t)(((m - 1) % 1440 + 1440) % 1440);
+        offMin = (int16_t)((m + 1) % 1440 + 1440) % 1440;
+        jitMin = 0; schedEn = true; curDay = 0;
+        Serial.printf("[serial] sched self-test: on %02d:%02d off %02d:%02d (watch power flip)\n",
+                      onMin/60, onMin%60, offMin/60, offMin%60);
+      }
+    }
+    else if (c == 's') { schedEn = false; Serial.println("[serial] sched off"); }
   }
   if (power && fleetCount) {
     for (int i = 0; i < fleetCount; i++) {
